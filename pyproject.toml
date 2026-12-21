@@ -1,0 +1,21 @@
+[project]
+name = "bitehack-sprint"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Jan", email = "j.potacz@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "ipykernel>=7.4.0",
+    "polars>=2.2.0",
+    "requests>=2.34.2",
+]
+
+[project.scripts]
+bitehack-sprint = "bitehack_sprint:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
