@@ -104,10 +104,28 @@ def main() -> None:
     p_logreg = logreg.predict_proba(test_df[["distance", "angle"]])[:, 1]
     results.append(eval_metrics("2. LogReg (dist+angle)", y_test, p_logreg))
 
-    # 3. Główny model: LightGBM Pipeline
+    # 3. Główny model: LightGBM Pipeline z monotone_constraints
     print("[INFO] Trenowanie LightGBM Pipeline...")
     lgbm_pipe = build_lgbm_pipeline()
-    lgbm_pipe.fit(X_train, y_train)
+
+    # Najpierw dopasowujemy sam preprocessor, żeby poznać dokładną liczbę kolumn po OneHotEncoder
+    preprocessor = lgbm_pipe.named_steps["preprocessor"]
+    X_train_t = preprocessor.fit_transform(X_train)
+    feature_names = list(preprocessor.get_feature_names_out())
+
+    # Budujemy monotone_constraints dokładnie pod wygenerowane kolumny
+    monotone_constraints = [0] * len(feature_names)
+    for idx, name in enumerate(feature_names):
+        if name == "num__distance":
+            monotone_constraints[idx] = -1  # większy dystans -> niższe lub równe xG
+        elif name == "num__angle":
+            monotone_constraints[idx] = 1   # większy kąt -> wyższe lub równe xG
+        elif name == "num__under_pressure":
+            monotone_constraints[idx] = -1
+
+    lgbm_pipe.named_steps["model"].set_params(monotone_constraints=monotone_constraints)
+    lgbm_pipe.named_steps["model"].fit(X_train_t, y_train)
+
     p_lgbm = lgbm_pipe.predict_proba(X_test)[:, 1]
     results.append(eval_metrics("3. LightGBM (full)", y_test, p_lgbm))
 

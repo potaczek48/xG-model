@@ -11,7 +11,7 @@ def explain_single_shot(
     X_df: pd.DataFrame,
     explainer: shap.TreeExplainer | None = None,
     top_k: int = 3,
-) -> list[str]:
+) -> list[dict[str, str | float]]:
     """Zwraca listę `top_k` cech o największym bezwzględnym wpływie (SHAP, log-odds) na predykcję."""
     preprocessor = pipeline.named_steps["preprocessor"]
     clf = pipeline.named_steps["model"]
@@ -32,13 +32,10 @@ def explain_single_shot(
     # Sortujemy po wartości bezwzględnej |SHAP|, malejąco
     top_idx = np.argsort(np.abs(vals))[::-1][:top_k]
 
-    factors: list[str] = []
-    for idx in top_idx:
-        raw_name = feature_names[idx]
-        # Sprzątamy prefiksy ColumnTransformera ("num__", "cat__")
-        clean_name = raw_name.replace("num__", "").replace("cat__", "")
-        impact = float(vals[idx])
-        sign = "+" if impact >= 0 else ""
-        factors.append(f"{clean_name}: {sign}{impact:.2f} log-odds")
-
-    return factors
+    return [
+        {
+            "name": feature_names[idx].replace("num__", "").replace("cat__", ""),
+            "val": round(float(vals[idx]), 4),
+        }
+        for idx in top_idx
+    ]

@@ -10,7 +10,7 @@ GOAL_Y = 40.0
 GOAL_LEFT_POST_Y = 36.0
 GOAL_RIGHT_POST_Y = 44.0
 
-NUM_FEATURES = ["x", "y", "distance", "angle"]
+NUM_FEATURES = ["distance", "angle"]
 BOOL_FEATURES = ["under_pressure", "one_on_one", "open_goal", "first_time"]
 CAT_FEATURES = ["shot_type", "body_part", "technique", "play_pattern"]
 FEATURE_COLS = NUM_FEATURES + BOOL_FEATURES + CAT_FEATURES

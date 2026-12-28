@@ -7,6 +7,7 @@ import pandas as pd
 import shap
 from fastapi import FastAPI, HTTPException
 from contextlib import asynccontextmanager
+from fastapi.responses import FileResponse
 
 from src.api.parser import parse_shot_description
 from src.api.schemas import ShotFeatures, ShotTextRequest, XGResponse
@@ -20,8 +21,7 @@ from src.ml.features import (
 )
 
 MODEL_PATH = Path("models/xg_lgbm.joblib")
-
-app = FastAPI(title="StatsBomb xG API", version="1.0.0")
+UI_PATH = Path(__file__).parent / "web" / "xg-estimator.html"
 
 model = None
 explainer = None
@@ -69,7 +69,9 @@ def predict_from_features(features: ShotFeatures) -> XGResponse:
         parsed_features=features,
     )
      
-
+@app.get("/")
+def serve_ui() -> FileResponse:
+    return FileResponse(UI_PATH)
 
 @app.get("/health")
 def health() -> dict[str, object]:

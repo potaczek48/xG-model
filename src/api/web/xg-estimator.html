@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>xG Estimator — StatsBomb LightGBM</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    .font-mono-tech {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    /* Adaptive output layout: a wide half-pitch, without excessive height. */
+    .results-column {
+      display: grid;
+      gap: 1rem;
+      align-items: start;
+      min-width: 0;
+    }
+    .results-column > * {
+      min-width: 0;
+    }
+    .pitch-frame {
+      width: 100%;
+      max-width: 390px;
+      margin-inline: auto;
+    }
+    #shot-marker { cursor: grab; }
+    #pitch-svg.dragging, #pitch-svg.dragging * { cursor: grabbing; }
+    #pitch-svg {
+      touch-action: none;
+      user-select: none;
+      cursor: crosshair;
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: 300px;
+    }
+    /* Use the spare horizontal space on tablets, while retaining the
+       original two-column form/results layout on desktop. */
+    @media (min-width: 768px) and (max-width: 1023.98px) {
+      .results-column {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+    }
+    /* Crisp custom focus states without neon glows */
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: #0f172a;
+      box-shadow: 0 0 0 1px #0f172a;
+    }
+    /* Hide default number input spinners slightly cleaner */
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button {
+      opacity: 0.6;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased">
+
+  <!-- Top Header Bar -->
+  <header class="bg-white border-b border-slate-200">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <h1 class="text-lg sm:text-xl font-semibold tracking-tight text-slate-900">
+            xG Estimator — StatsBomb LightGBM
+          </h1>
+          <span class="inline-flex items-center px-2 py-0.5 text-[11px] font-medium font-mono-tech bg-slate-100 text-slate-700 border border-slate-300 rounded">
+            v1.0
+          </span>
+        </div>
+        <p class="text-xs sm:text-sm text-slate-500 mt-0.5 font-mono-tech">
+          Panel predykcji · API: /predict &amp; /predict-text
+        </p>
+      </div>
+      <div class="flex items-center gap-2 text-xs text-slate-500 font-mono-tech">
+        <span class="inline-block w-2 h-2 rounded-full bg-emerald-700"></span>
+        <span>Boisko: 120 × 80 yd (109.7 × 73.2 m)</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-5">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+      <!-- LEFT COLUMN: Input Controls (~58% width -> 7 cols on desktop) -->
+      <section class="lg:col-span-7 bg-white border border-slate-300 rounded-md shadow-sm overflow-hidden">
+        
+        <!-- Segmented Tab Switcher -->
+        <div class="grid grid-cols-2 border-b border-slate-200 bg-slate-50" role="tablist">
+          <button
+            id="tab-manual"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            class="px-4 py-3 text-sm font-medium text-slate-900 bg-white border-r border-slate-200 border-b-2 border-b-slate-900 transition-colors text-center"
+          >
+            Dane ręczne <span class="hidden sm:inline text-xs font-mono-tech text-slate-500">(/predict)</span>
+          </button>
+          <button
+            id="tab-text"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            class="px-4 py-3 text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 border-b-2 border-b-transparent transition-colors text-center"
+          >
+            Opis akcji <span class="hidden sm:inline text-xs font-mono-tech text-slate-400">(/predict-text)</span>
+          </button>
+        </div>
+
+        <!-- TAB 1: Manual Inputs -->
+        <div id="panel-manual" class="p-5 space-y-5">
+          
+          <!-- Coordinate Mode Toggle -->
+          <div>
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
+              Tryb podawania pozycji
+            </label>
+            <div class="grid grid-cols-2 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-md">
+              <button
+                id="mode-meters"
+                type="button"
+                class="px-2.5 py-2 text-xs font-medium rounded bg-white text-slate-900 shadow-sm border border-slate-200 transition-colors"
+              >
+                Odległość od bramki (m)
+              </button>
+              <button
+                id="mode-yards"
+                type="button"
+                class="px-2.5 py-2 text-xs font-medium rounded text-slate-600 hover:text-slate-900 transition-colors"
+              >
+                Współrzędne (StatsBomb yd)
+              </button>
+            </div>
+          </div>
+
+          <!-- X and Y Numeric Inputs -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label id="label-x" for="input-x" class="block text-xs font-medium text-slate-800 mb-1">
+                Dystans X od linii bramkowej (m)
+              </label>
+              <input
+                id="input-x"
+                type="number"
+                step="any"
+                min="0"
+                max="109.7"
+                value="11.0"
+                class="w-full px-3 py-2 text-sm font-mono-tech bg-white border border-slate-300 rounded text-slate-900"
+              />
+              <p id="helper-x" class="mt-1 text-[11px] text-slate-500">
+                0.0 = linia bramkowa, max 109.7 m
+              </p>
+            </div>
+
+            <div>
+              <label id="label-y" for="input-y" class="block text-xs font-medium text-slate-800 mb-1">
+                Przesunięcie Y od środka bramki (m)
+              </label>
+              <input
+                id="input-y"
+                type="number"
+                step="any"
+                min="-36.576"
+                max="36.576"
+                value="0.0"
+                class="w-full px-3 py-2 text-sm font-mono-tech bg-white border border-slate-300 rounded text-slate-900"
+              />
+              <p id="helper-y" class="mt-1 text-[11px] text-slate-500">
+                0 = na wprost, - lewo, + prawo
+              </p>
+            </div>
+          </div>
+
+          <!-- Live Conversion Readout -->
+          <div id="conversion-readout" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-xs font-mono-tech text-slate-700 leading-relaxed">
+            → StatsBomb: x = 107.97, y = 40.00 | Dystans: 12.03 yd (11.00 m)
+          </div>
+
+          <hr class="border-slate-200" />
+
+          <!-- All Other Parameters: STRICTLY <select> Dropdowns in 2-col grid -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label for="shot_type" class="block text-xs font-medium text-slate-700 mb-1">
+                Typ strzału <span class="text-slate-400 font-mono-tech">(shot_type)</span>
+              </label>
+              <select id="shot_type" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="Open Play" selected>Open Play</option>
+                <option value="Free Kick">Free Kick</option>
+                <option value="Penalty">Penalty</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="body_part" class="block text-xs font-medium text-slate-700 mb-1">
+                Część ciała <span class="text-slate-400 font-mono-tech">(body_part)</span>
+              </label>
+              <select id="body_part" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="Right Foot" selected>Right Foot</option>
+                <option value="Left Foot">Left Foot</option>
+                <option value="Head">Head</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="technique" class="block text-xs font-medium text-slate-700 mb-1">
+                Technika <span class="text-slate-400 font-mono-tech">(technique)</span>
+              </label>
+              <select id="technique" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="Normal" selected>Normal</option>
+                <option value="Half Volley">Half Volley</option>
+                <option value="Volley">Volley</option>
+                <option value="Overhead Kick">Overhead Kick</option>
+                <option value="Diving Header">Diving Header</option>
+                <option value="Lob">Lob</option>
+                <option value="Backheel">Backheel</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="play_pattern" class="block text-xs font-medium text-slate-700 mb-1">
+                Schemat akcji <span class="text-slate-400 font-mono-tech">(play_pattern)</span>
+              </label>
+              <select id="play_pattern" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="Regular Play" selected>Regular Play</option>
+                <option value="From Corner">From Corner</option>
+                <option value="From Free Kick">From Free Kick</option>
+                <option value="From Throw In">From Throw In</option>
+                <option value="From Counter">From Counter</option>
+                <option value="From Goal Kick">From Goal Kick</option>
+                <option value="From Keeper">From Keeper</option>
+                <option value="From Kick Off">From Kick Off</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="under_pressure" class="block text-xs font-medium text-slate-700 mb-1">
+                Pod presją <span class="text-slate-400 font-mono-tech">(under_pressure)</span>
+              </label>
+              <select id="under_pressure" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="false" selected>Nie</option>
+                <option value="true">Tak</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="one_on_one" class="block text-xs font-medium text-slate-700 mb-1">
+                Sam na sam <span class="text-slate-400 font-mono-tech">(one_on_one)</span>
+              </label>
+              <select id="one_on_one" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="false" selected>Nie</option>
+                <option value="true">Tak</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="open_goal" class="block text-xs font-medium text-slate-700 mb-1">
+                Pusta bramka <span class="text-slate-400 font-mono-tech">(open_goal)</span>
+              </label>
+              <select id="open_goal" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="false" selected>Nie</option>
+                <option value="true">Tak</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="first_time" class="block text-xs font-medium text-slate-700 mb-1">
+                Z pierwszej piłki <span class="text-slate-400 font-mono-tech">(first_time)</span>
+              </label>
+              <select id="first_time" class="w-full px-2.5 py-2 text-sm bg-white border border-slate-300 rounded text-slate-900">
+                <option value="false" selected>Nie</option>
+                <option value="true">Tak</option>
+              </select>
+            </div>
+
+          </div>
+
+          <!-- Primary Plain Action Button -->
+          <div class="pt-2">
+            <button
+              id="btn-calc-manual"
+              type="button"
+              class="w-full py-2.5 px-4 bg-[#0f172a] hover:bg-slate-800 active:bg-slate-950 text-white text-sm font-medium rounded border border-[#0f172a] transition-colors cursor-pointer"
+            >
+              Oblicz xG
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 2: Natural Language Text Input -->
+        <div id="panel-text" class="hidden p-5 space-y-4">
+          <div>
+            <label for="input-description" class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
+              Opis sytuacji strzeleckiej (PL / EN)
+            </label>
+            <textarea
+              id="input-description"
+              rows="4"
+              class="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded text-slate-900 resize-y"
+              placeholder="Np. Potężna bomba z 25 metra, strzał pod presją z pierwszej piłki..."
+            >Napastnik sam na sam z bramkarzem z lewej strony pola karnego, strzał prawą nogą z pierwszej piłki.</textarea>
+            <p class="mt-1.5 text-[11px] text-slate-500">
+              W docelowej aplikacji opis trafia do Gemini Structured Outputs i jest mapowany na obiekt <span class="font-mono-tech">ShotFeatures</span>.
+            </p>
+          </div>
+
+          <!-- Quick Example Chips -->
+          <div>
+            <span class="block text-[11px] font-medium uppercase tracking-wider text-slate-500 mb-1.5">
+              Przykładowe opisy
+            </span>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                class="example-chip px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded transition-colors cursor-pointer"
+                data-text="Rzut karny w środek bramki z 11 metrów, strzał prawą nogą."
+              >
+                Rzut karny (11m)
+              </button>
+              <button
+                type="button"
+                class="example-chip px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded transition-colors cursor-pointer"
+                data-text="Rzut wolny z 25 metrów pod presją muru, strzał lewą nogą."
+              >
+                Rzut wolny (25m)
+              </button>
+              <button
+                type="button"
+                class="example-chip px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded transition-colors cursor-pointer"
+                data-text="Strzał głową z prawej strony pola karnego pod presją obrońcy."
+              >
+                Główka pod presją
+              </button>
+              <button
+                type="button"
+                class="example-chip px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded transition-colors cursor-pointer"
+                data-text="Potężna bomba z 30 metra, strzał pod presją z pierwszej piłki."
+              >
+                Bomba z 30m
+              </button>
+            </div>
+          </div>
+
+          <!-- Primary Plain Action Button -->
+          <div class="pt-2">
+            <button
+              id="btn-calc-text"
+              type="button"
+              class="w-full py-2.5 px-4 bg-[#0f172a] hover:bg-slate-800 active:bg-slate-950 text-white text-sm font-medium rounded border border-[#0f172a] transition-colors cursor-pointer"
+            >
+              Analizuj opis i oblicz xG
+            </button>
+          </div>
+
+          <!-- Parsed JSON Preview -->
+          <div id="parsed-json-box" class="hidden pt-2">
+            <span class="block text-[11px] font-medium uppercase tracking-wider text-slate-500 mb-1">
+              Sparsowany obiekt ShotFeatures
+            </span>
+            <pre id="parsed-json-pre" class="p-3 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono-tech text-slate-700 overflow-x-auto"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- RESULTS: side by side on tablets, stacked on phones and desktops -->
+      <section class="lg:col-span-5 results-column">
+
+        <!-- 1. Compact Interactive SVG Football Pitch Card -->
+        <div class="bg-white border border-slate-300 rounded-md shadow-sm overflow-hidden">
+          <div class="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-700">
+              Strefa ataku (60–120 × 0–80 yd)
+            </span>
+            <span class="text-[11px] font-semibold font-mono-tech text-emerald-800 tracking-wide whitespace-nowrap">
+              ATAK ↑
+            </span>
+          </div>
+
+          <div class="px-3 py-2.5 bg-white flex justify-center">
+            <!-- Rotate the coordinate system, not the page: scale stays uniform. -->
+            <div class="pitch-frame border border-slate-300 rounded bg-[#f0f7f2] overflow-hidden">
+              <svg
+                id="pitch-svg"
+                viewBox="-5 -5 90 70"
+                preserveAspectRatio="xMidYMid meet"
+                role="img"
+                aria-label="Połowa boiska, bramka u góry, z pozycją strzału i kątem widzenia bramki"
+              >
+                <title>Kliknij boisko lub przeciągnij punkt, aby ustawić pozycję strzału.</title>
+                <!-- StatsBomb (x,y) -> screen (y,120-x). All pitch geometry is unchanged. -->
+                <g id="pitch-plane" transform="matrix(0 -1 1 0 0 120)">
+                <!-- Pitch Turf Background -->
+                <rect x="60" y="0" width="60" height="80" fill="#f0f7f2" stroke="#15803d" stroke-width="0.45" />
+
+                <!-- Subtle coordinate grid lines (every 10 yd) -->
+                <g stroke="#15803d" stroke-opacity="0.12" stroke-width="0.2" stroke-dasharray="1 1">
+                  <line x1="70" y1="0" x2="70" y2="80" />
+                  <line x1="80" y1="0" x2="80" y2="80" />
+                  <line x1="90" y1="0" x2="90" y2="80" />
+                  <line x1="100" y1="0" x2="100" y2="80" />
+                  <line x1="110" y1="0" x2="110" y2="80" />
+                  <line x1="60" y1="20" x2="120" y2="20" />
+                  <line x1="60" y1="40" x2="120" y2="40" />
+                  <line x1="60" y1="60" x2="120" y2="60" />
+                </g>
+
+                <!-- Center Circle (right half, radius 10 yd from (60,40)) -->
+                <path d="M 60 30 A 10 10 0 0 1 60 50" fill="none" stroke="#15803d" stroke-width="0.45" />
+                <circle cx="60" cy="40" r="0.45" fill="#15803d" />
+
+                <!-- Penalty Box (x: 102..120, y: 18..62) -->
+                <rect x="102" y="18" width="18" height="44" fill="none" stroke="#15803d" stroke-width="0.45" />
+
+                <!-- 6-yard Box (x: 114..120, y: 30..50) -->
+                <rect x="114" y="30" width="6" height="20" fill="none" stroke="#15803d" stroke-width="0.45" />
+
+                <!-- Penalty Arc (radius 10 yd from (108,40), outside penalty box x < 102) -->
+                <!-- Intersection at x=102: dx = -6, dy = sqrt(100 - 36) = 8 => y = 32 and 48 -->
+                <path d="M 102 32 A 10 10 0 0 0 102 48" fill="none" stroke="#15803d" stroke-width="0.45" />
+
+                <!-- Penalty Spot (108, 40) -->
+                <circle cx="108" cy="40" r="0.45" fill="#15803d" />
+
+                <!-- Goal Structure (goal posts at (120, 36) and (120, 44)) -->
+                <rect x="120" y="36" width="2.4" height="8" fill="#e2e8f0" stroke="#0f172a" stroke-width="0.35" />
+                <line x1="120" y1="36" x2="120" y2="44" stroke="#0f172a" stroke-width="0.85" />
+                <circle cx="120" cy="36" r="0.55" fill="#0f172a" />
+                <circle cx="120" cy="44" r="0.55" fill="#0f172a" />
+
+                <!-- Dynamic Shot Angle Cone (Polygon) -->
+                <polygon
+                  id="shot-cone"
+                  points="107.97,40 120,36 120,44"
+                  fill="#0f172a"
+                  fill-opacity="0.14"
+                  stroke="#0f172a"
+                  stroke-opacity="0.55"
+                  stroke-width="0.3"
+                />
+
+                <!-- Dynamic Center Line to Goal (120, 40) -->
+                <line
+                  id="shot-center-line"
+                  x1="107.97"
+                  y1="40"
+                  x2="120"
+                  y2="40"
+                  stroke="#15803d"
+                  stroke-width="0.4"
+                  stroke-dasharray="1.1 0.9"
+                />
+
+                <!-- Dynamic Shot Marker -->
+                <g id="shot-marker">
+                  <circle id="shot-dot-outer" cx="107.97" cy="40" r="1.8" fill="#ffffff" stroke="#0f172a" stroke-width="0.45" />
+                  <circle id="shot-dot-inner" cx="107.97" cy="40" r="0.95" fill="#0f172a" />
+                </g>
+
+                </g>
+
+                <!-- Dynamic coordinate label in upright screen coordinates -->
+                <g id="shot-label-group">
+                  <rect id="shot-label-bg" x="43.5" y="9.7" width="20.5" height="4.8" rx="0.8" fill="#0f172a" fill-opacity="0.92" />
+                  <text
+                    id="shot-label-text"
+                    x="53.75"
+                    y="13.05"
+                    text-anchor="middle"
+                    fill="#ffffff"
+                    font-size="2.45"
+                    font-family="JetBrains Mono, monospace"
+                    font-weight="500"
+                  >(108.0, 40.0)</text>
+                </g>
+
+                <!-- Upright axes: horizontal is StatsBomb y, vertical is StatsBomb x. -->
+                <g fill="#475569" font-size="2.15" font-family="JetBrains Mono, monospace">
+                  <text x="0" y="63.4" text-anchor="middle">0</text>
+                  <text x="20" y="63.4" text-anchor="middle">20</text>
+                  <text x="40" y="63.4" text-anchor="middle">40</text>
+                  <text x="60" y="63.4" text-anchor="middle">60</text>
+                  <text x="80" y="63.4" text-anchor="middle">80</text>
+                  <text x="-0.8" y="0.8" text-anchor="end">120</text>
+                  <text x="-0.8" y="18.8" text-anchor="end">102</text>
+                  <text x="-0.8" y="30.8" text-anchor="end">90</text>
+                  <text x="-0.8" y="60.6" text-anchor="end">60</text>
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <!-- Pitch Footer Geometric Stats -->
+          <div class="px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono-tech text-slate-700">
+            <span id="stat-distance">Dystans: 11.00 m (12.03 yd)</span>
+            <span id="stat-angle">Kąt: 20.69°</span>
+            <span id="stat-coords">SB: (107.97, 40.00)</span>
+          </div>
+        </div>
+
+        <!-- 2. Prediction Output Card -->
+        <div class="bg-white border border-slate-300 rounded-md shadow-sm p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-700">
+              Wynik predykcji
+            </h2>
+            <span class="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono-tech text-slate-600 bg-slate-100 border border-slate-300 rounded">
+              (POST /predict)
+            </span>
+          </div>
+
+          <!-- Main xG Metric + Progress Bar -->
+          <div class="mb-4">
+            <div class="flex items-baseline gap-2.5 mb-1.5">
+              <span class="text-xs uppercase font-semibold tracking-wider text-slate-500">xG</span>
+              <span id="output-xg" class="text-3xl font-bold font-mono-tech tracking-tight text-slate-900">
+                0.184
+              </span>
+              <span id="output-xg-pct" class="text-base font-medium font-mono-tech text-slate-500">
+                (18.4%)
+              </span>
+            </div>
+            <div class="w-full h-2 bg-slate-200 rounded-sm overflow-hidden">
+              <div
+                id="output-xg-bar"
+                class="h-full bg-[#0f172a] transition-all duration-300"
+                style="width: 18.4%"
+              ></div>
+            </div>
+            <div class="flex justify-between text-[10px] font-mono-tech text-slate-400 mt-1">
+              <span>0%</span>
+              <span>25%</span>
+              <span>50%</span>
+              <span>75%</span>
+              <span>100%</span>
+            </div>
+          </div>
+
+          <!-- SHAP Top Factors -->
+          <div class="border-t border-slate-200 pt-3">
+            <h3 class="text-xs font-semibold text-slate-700 mb-2.5">
+              Wpływ cech <span class="font-normal font-mono-tech text-slate-500">(SHAP · log-odds)</span>
+            </h3>
+            <div id="shap-list" class="space-y-2">
+              <!-- Populated dynamically by JS -->
+            </div>
+          </div>
+        </div>
+
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      // Constants for StatsBomb pitch conversion
+      const YD_TO_M = 0.9144;
+      const GOAL_X_YD = 120.0;
+      const GOAL_Y_YD = 40.0;
+      const LEFT_POST_Y = 36.0;
+      const RIGHT_POST_Y = 44.0;
+
+      // State
+      let currentMode = 'meters'; // 'meters' | 'yards'
+
+      // Elements
+      const tabManual = document.getElementById('tab-manual');
+      const tabText = document.getElementById('tab-text');
+      const panelManual = document.getElementById('panel-manual');
+      const panelText = document.getElementById('panel-text');
+
+      const modeMetersBtn = document.getElementById('mode-meters');
+      const modeYardsBtn = document.getElementById('mode-yards');
+
+      const labelX = document.getElementById('label-x');
+      const labelY = document.getElementById('label-y');
+      const helperX = document.getElementById('helper-x');
+      const helperY = document.getElementById('helper-y');
+      const inputX = document.getElementById('input-x');
+      const inputY = document.getElementById('input-y');
+      const conversionReadout = document.getElementById('conversion-readout');
+
+      const shotTypeEl = document.getElementById('shot_type');
+      const bodyPartEl = document.getElementById('body_part');
+      const techniqueEl = document.getElementById('technique');
+      const playPatternEl = document.getElementById('play_pattern');
+      const underPressureEl = document.getElementById('under_pressure');
+      const oneOnOneEl = document.getElementById('one_on_one');
+      const openGoalEl = document.getElementById('open_goal');
+      const firstTimeEl = document.getElementById('first_time');
+
+      const btnCalcManual = document.getElementById('btn-calc-manual');
+      const btnCalcText = document.getElementById('btn-calc-text');
+      const inputDescription = document.getElementById('input-description');
+      const parsedJsonBox = document.getElementById('parsed-json-box');
+      const parsedJsonPre = document.getElementById('parsed-json-pre');
+
+      // SVG Elements
+      const shotCone = document.getElementById('shot-cone');
+      const shotCenterLine = document.getElementById('shot-center-line');
+      const shotDotOuter = document.getElementById('shot-dot-outer');
+      const shotDotInner = document.getElementById('shot-dot-inner');
+      const shotLabelBg = document.getElementById('shot-label-bg');
+      const shotLabelText = document.getElementById('shot-label-text');
+
+      // Stats & Output Elements
+      const statDistance = document.getElementById('stat-distance');
+      const statAngle = document.getElementById('stat-angle');
+      const statCoords = document.getElementById('stat-coords');
+      const outputXg = document.getElementById('output-xg');
+      const outputXgPct = document.getElementById('output-xg-pct');
+      const outputXgBar = document.getElementById('output-xg-bar');
+      const shapList = document.getElementById('shap-list');
+
+      function clamp(val, min, max) {
+        return Math.min(Math.max(val, min), max);
+      }
+
+      // Compute StatsBomb coordinates (x, y) from current inputs
+      function getStatsBombCoords() {
+        const rawX = parseFloat(inputX.value);
+        const rawY = parseFloat(inputY.value);
+        const vx = isNaN(rawX) ? 0 : rawX;
+        const vy = isNaN(rawY) ? 0 : rawY;
+
+        if (currentMode === 'meters') {
+          const distM = clamp(vx, 0, 109.7);
+          const offsetM = clamp(vy, -36.576, 36.576);
+          const sbX = clamp(GOAL_X_YD - distM / YD_TO_M, 0, 120);
+          const sbY = clamp(GOAL_Y_YD + offsetM / YD_TO_M, 0, 80);
+          return { x: sbX, y: sbY };
+        } else {
+          return {
+            x: clamp(vx, 0, 120),
+            y: clamp(vy, 0, 80)
+          };
+        }
+      }
+
+      // Compute distance (yd & m) and shot angle (deg) from StatsBomb (x, y)
+      function computeGeometry(x, y) {
+        const dx = Math.max(GOAL_X_YD - x, 1e-6);
+        const dyCenter = GOAL_Y_YD - y;
+        const distYd = Math.sqrt(dx * dx + dyCenter * dyCenter);
+        const distM = distYd * YD_TO_M;
+
+        const dy1 = LEFT_POST_Y - y;
+        const dy2 = RIGHT_POST_Y - y;
+        const dot = dx * dx + dy1 * dy2;
+        const norm1 = Math.sqrt(dx * dx + dy1 * dy1);
+        const norm2 = Math.sqrt(dx * dx + dy2 * dy2);
+        const cosAngle = clamp(dot / (norm1 * norm2), -1, 1);
+        const angleRad = Math.acos(cosAngle);
+        const angleDeg = angleRad * (180 / Math.PI);
+
+        return { distYd, distM, angleRad, angleDeg };
+      }
+
+      // Update SVG pitch and live readouts
+      function updatePitchAndReadout() {
+        const { x, y } = getStatsBombCoords();
+        const { distYd, distM, angleDeg } = computeGeometry(x, y);
+
+        // Update conversion readout
+        conversionReadout.textContent =
+          `→ StatsBomb: x = ${x.toFixed(2)}, y = ${y.toFixed(2)} | Dystans: ${distYd.toFixed(2)} yd (${distM.toFixed(2)} m)`;
+
+        // Update footer stats
+        statDistance.textContent = `Dystans: ${distM.toFixed(2)} m (${distYd.toFixed(2)} yd)`;
+        statAngle.textContent = `Kąt: ${angleDeg.toFixed(2)}°`;
+        statCoords.textContent = `SB: (${x.toFixed(2)}, ${y.toFixed(2)})`;
+
+        // Clamp rendered X to visible SVG half-pitch [60, 120]
+        const drawX = clamp(x, 60, 120);
+        const drawY = clamp(y, 0, 80);
+
+        shotCone.setAttribute('points', `${drawX},${drawY} 120,${LEFT_POST_Y} 120,${RIGHT_POST_Y}`);
+        shotCenterLine.setAttribute('x1', drawX);
+        shotCenterLine.setAttribute('y1', drawY);
+        shotDotOuter.setAttribute('cx', drawX);
+        shotDotOuter.setAttribute('cy', drawY);
+        shotDotInner.setAttribute('cx', drawX);
+        shotDotInner.setAttribute('cy', drawY);
+
+        // Place the label beside the upright marker, flip at the right edge.
+        const screenX = drawY;
+        const screenY = GOAL_X_YD - drawX;
+        const labelWidth = 20.5;
+        const labelLeft = clamp(
+          screenX + 3.5 + labelWidth <= 79
+            ? screenX + 3.5
+            : screenX - 3.5 - labelWidth,
+          0.75, 79.25 - labelWidth
+        );
+        const labelTop = clamp(screenY - 2.4, 0.75, 55.0);
+
+        shotLabelBg.setAttribute('x', labelLeft);
+        shotLabelBg.setAttribute('y', labelTop);
+        shotLabelBg.setAttribute('width', labelWidth);
+        shotLabelText.setAttribute('x', labelLeft + labelWidth / 2);
+        shotLabelText.setAttribute('y', labelTop + 3.35);
+        shotLabelText.textContent = `(${x.toFixed(1)}, ${y.toFixed(1)})`;
+      }
+
+      function renderApiResponse(data) {
+        const xg = Number(data.xg);
+        const xgPct = xg * 100;
+
+        outputXg.textContent = xg.toFixed(3);
+        outputXgPct.textContent = `(${xgPct.toFixed(1)}%)`;
+        outputXgBar.style.width = `${Math.min(Math.max(xgPct, 0), 100).toFixed(1)}%`;
+
+        const factors = Array.isArray(data.top_factors) ? data.top_factors : [];
+          if (factors.length === 0) {
+            shapList.innerHTML = '<div class="text-xs text-slate-500">Brak danych SHAP.</div>';
+          return;
+          }
+
+        const maxAbs = Math.max(...factors.map(f => Math.abs(f.val)), 0.5);
+
+        shapList.innerHTML = factors.map(f => {
+          const isPos = f.val >= 0;
+          const sign = isPos ? '+' : '';
+          const barColor = isPos ? 'bg-emerald-700' : 'bg-slate-600';
+          const textColor = isPos ? 'text-emerald-800' : 'text-slate-700';
+          const barWidth = Math.min(Math.max((Math.abs(f.val) / maxAbs) * 100, 8), 100);
+
+        return `
+          <div class="grid grid-cols-12 items-center gap-2 text-xs font-mono-tech">
+          <div class="col-span-5 text-slate-700 truncate" title="${f.name}">${f.name}</div>
+          <div class="col-span-5 h-2 bg-slate-100 rounded-sm overflow-hidden">
+            <div class="h-full ${barColor}" style="width: ${barWidth.toFixed(0)}%"></div>
+          </div>
+          <div class="col-span-2 text-right font-semibold ${textColor}">${sign}${f.val.toFixed(2)}</div>
+          </div>
+          `;
+        }).join('');
+        }
+
+      // Switch Tabs
+      function switchTab(tab) {
+        if (tab === 'manual') {
+          tabManual.classList.add('bg-white', 'text-slate-900', 'border-b-slate-900');
+          tabManual.classList.remove('text-slate-600', 'border-b-transparent');
+          tabText.classList.remove('bg-white', 'text-slate-900', 'border-b-slate-900');
+          tabText.classList.add('text-slate-600', 'border-b-transparent');
+          panelManual.classList.remove('hidden');
+          panelText.classList.add('hidden');
+        } else {
+          tabText.classList.add('bg-white', 'text-slate-900', 'border-b-slate-900');
+          tabText.classList.remove('text-slate-600', 'border-b-transparent');
+          tabManual.classList.remove('bg-white', 'text-slate-900', 'border-b-slate-900');
+          tabManual.classList.add('text-slate-600', 'border-b-transparent');
+          panelText.classList.remove('hidden');
+          panelManual.classList.add('hidden');
+        }
+      }
+
+      tabManual.addEventListener('click', () => switchTab('manual'));
+      tabText.addEventListener('click', () => switchTab('text'));
+
+      function writePosition(x, y) {
+        const meters = currentMode === 'meters';
+        inputX.value = meters ? ((GOAL_X_YD - x) * YD_TO_M).toFixed(3) : x.toFixed(2);
+        inputY.value = meters ? ((y - GOAL_Y_YD) * YD_TO_M).toFixed(3) : y.toFixed(2);
+        updatePitchAndReadout();
+      }
+
+      const pitch = document.getElementById('pitch-svg');
+      const plane = document.getElementById('pitch-plane');
+      let activePointer = null;
+
+      function moveShot(event) {
+        // Invert the rendered transform, including rotation, scaling and margins.
+        const matrix = plane.getScreenCTM();
+        if (!matrix) return;
+        const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+        writePosition(clamp(point.x, 60, 120), clamp(point.y, 0, 80));
+      }
+
+      pitch.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || activePointer !== null) return;
+        pitch.setPointerCapture(event.pointerId);
+        activePointer = event.pointerId;
+        pitch.classList.add('dragging');
+        moveShot(event);
+      });
+      pitch.addEventListener('pointermove', event => {
+        if (event.pointerId === activePointer) moveShot(event);
+      });
+      function finishDrag(event) {
+        if (event.pointerId !== activePointer) return;
+        if (event.type === 'pointerup') moveShot(event);
+        activePointer = null;
+        pitch.classList.remove('dragging');
+        if (pitch.hasPointerCapture(event.pointerId)) pitch.releasePointerCapture(event.pointerId);
+      }
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        pitch.addEventListener(type, finishDrag);
+      }
+
+      // Switch Coordinate Mode
+      function setCoordMode(mode) {
+        if (mode === currentMode) return;
+        const { x, y } = getStatsBombCoords();
+        currentMode = mode;
+
+        if (mode === 'meters') {
+          modeMetersBtn.className = 'px-2.5 py-2 text-xs font-medium rounded bg-white text-slate-900 shadow-sm border border-slate-200 transition-colors';
+          modeYardsBtn.className = 'px-2.5 py-2 text-xs font-medium rounded text-slate-600 hover:text-slate-900 transition-colors';
+
+          labelX.textContent = 'Dystans X od linii bramkowej (m)';
+          labelY.textContent = 'Przesunięcie Y od środka bramki (m)';
+          helperX.textContent = '0.0 = linia bramkowa, max 109.7 m';
+          helperY.textContent = '0 = na wprost, - lewo, + prawo';
+
+          inputX.min = '0';
+          inputX.max = '109.7';
+          inputY.min = '-36.576';
+          inputY.max = '36.576';
+        } else {
+          modeYardsBtn.className = 'px-2.5 py-2 text-xs font-medium rounded bg-white text-slate-900 shadow-sm border border-slate-200 transition-colors';
+          modeMetersBtn.className = 'px-2.5 py-2 text-xs font-medium rounded text-slate-600 hover:text-slate-900 transition-colors';
+
+          labelX.textContent = 'Współrzędna X (0–120 yd)';
+          labelY.textContent = 'Współrzędna Y (0–80 yd)';
+          helperX.textContent = '120.0 = linia bramkowa rywala';
+          helperY.textContent = '40.0 = środek bramki (słupki: 36 i 44)';
+
+          inputX.min = '0';
+          inputX.max = '120';
+          inputY.min = '0';
+          inputY.max = '80';
+        }
+        writePosition(x, y);
+      }
+
+      modeMetersBtn.addEventListener('click', () => setCoordMode('meters'));
+      modeYardsBtn.addEventListener('click', () => setCoordMode('yards'));
+
+      // Live updates on X/Y typing
+      inputX.addEventListener('input', updatePitchAndReadout);
+      inputY.addEventListener('input', updatePitchAndReadout);
+
+      // Manual predict button
+      btnCalcManual.addEventListener('click', async () => {
+      const { x, y } = getStatsBombCoords();
+      const payload = {
+        x, y,
+        shot_type: shotTypeEl.value,
+        body_part: bodyPartEl.value,
+        technique: techniqueEl.value,
+        play_pattern: playPatternEl.value,
+        under_pressure: underPressureEl.value === 'true',
+        one_on_one: oneOnOneEl.value === 'true',
+        open_goal: openGoalEl.value === 'true',
+        first_time: firstTimeEl.value === 'true'
+      };
+
+      btnCalcManual.disabled = true;
+      btnCalcManual.textContent = 'Liczenie...';
+      try {
+        const res = await fetch('/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        renderApiResponse(data);
+      } catch (err) {
+        alert(`Błąd API: ${err.message}`);
+      } finally {
+        btnCalcManual.disabled = false;
+        btnCalcManual.textContent = 'Oblicz xG';
+      }
+      });
+
+      // Example chips
+      document.querySelectorAll('.example-chip').forEach(btn => {
+        btn.addEventListener('click', () => {
+          inputDescription.value = btn.getAttribute('data-text') || '';
+        });
+      });
+
+      // Text parser & predict button
+      btnCalcText.addEventListener('click', async () => {
+  const description = (inputDescription.value || '').trim();
+  if (description.length < 5) return alert('Wpisz co najmniej 5 znaków opisu.');
+
+  btnCalcText.disabled = true;
+  btnCalcText.textContent = 'Analiza LLM + LightGBM...';
+  try {
+    const res = await fetch('/predict-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    writePosition(data.parsed_features.x, data.parsed_features.y);
+    renderApiResponse(data);
+
+    parsedJsonBox.classList.remove('hidden');
+    parsedJsonPre.textContent = JSON.stringify(data.parsed_features, null, 2);
+  } catch (err) {
+    alert(`Błąd API: ${err.message}`);
+  } finally {
+    btnCalcText.disabled = false;
+    btnCalcText.textContent = 'Analizuj opis i oblicz xG';
+  }
+});
+
+      // Initialize on load
+      updatePitchAndReadout();
+      btnCalcManual.click();
+    })();
+  </script>
+</body>
+</html>
