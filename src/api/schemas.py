@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+FOOT_ONLY_TECHNIQUES = {"Volley", "Half Volley", "Overhead Kick", "Backheel"}
+
 
 class ShapFactor(BaseModel):
     name: str
     val: float
+
 
 class ShotFeatures(BaseModel):
     x: float = Field(..., ge=0.0, le=120.0, description="Współrzędna X na boisku StatsBomb (0-120, bramka rywala jest na 120).")
@@ -23,6 +27,33 @@ class ShotFeatures(BaseModel):
         "Regular Play", "From Corner", "From Free Kick", "From Throw In",
         "From Counter", "From Goal Kick", "From Keeper", "From Kick Off", "Other"
     ] = Field(default="Regular Play")
+
+    @model_validator(mode="after")
+    def validate_football_rules(self) -> "ShotFeatures":
+        in_penalty_box = (102.0 <= self.x <= 120.0) and (18.0 <= self.y <= 62.0)
+
+        if self.shot_type == "Free Kick" and in_penalty_box:
+            self.shot_type = "Penalty"
+
+        if self.shot_type == "Penalty":
+            self.x = 108.0
+            self.y = 40.0
+            self.play_pattern = "Other"
+            self.under_pressure = False
+            self.one_on_one = False
+            self.open_goal = False
+            self.first_time = False
+            self.technique = "Normal"
+            if self.body_part == "Head":
+                self.body_part = "Right Foot"
+
+        if self.open_goal and self.one_on_one:
+            self.one_on_one = False
+
+        if self.body_part == "Head" and self.technique in FOOT_ONLY_TECHNIQUES:
+            self.technique = "Normal"
+
+        return self
 
 
 class ShotTextRequest(BaseModel):

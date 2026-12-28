@@ -790,6 +790,55 @@
         writePosition(clamp(point.x, 60, 120), clamp(point.y, 0, 80));
       }
 
+      const FOOT_ONLY_TECHNIQUES = ['Volley', 'Half Volley', 'Overhead Kick', 'Backheel'];
+
+      function enforceDomainRules(changedBy = '') {
+        const { x, y } = getStatsBombCoords();
+        const inPenaltyBox = x >= 102 && x <= 120 && y >= 18 && y <= 62;
+
+        // 1. Rzut wolny w polu karnym -> automatycznie zamień na karny
+        if (shotTypeEl.value === 'Free Kick' && inPenaltyBox) {
+          shotTypeEl.value = 'Penalty';
+          changedBy = 'shot_type';
+        }
+
+        // 2. Rzut karny -> 11 m + wyczyszczenie sprzecznych flag i techniki
+        if (shotTypeEl.value === 'Penalty') {
+          writePosition(108, 40);
+          playPatternEl.value = 'Other';
+          underPressureEl.value = 'false';
+          oneOnOneEl.value = 'false';
+          openGoalEl.value = 'false';
+          firstTimeEl.value = 'false';
+          techniqueEl.value = 'Normal';
+          if (bodyPartEl.value === 'Head') {
+            bodyPartEl.value = 'Right Foot';
+          }
+        }
+
+        // 3. Pusta bramka vs sam na sam (wzajemne wykluczanie)
+        if (changedBy === 'open_goal' && openGoalEl.value === 'true') {
+          oneOnOneEl.value = 'false';
+        } else if (changedBy === 'one_on_one' && oneOnOneEl.value === 'true') {
+          openGoalEl.value = 'false';
+        }
+
+        // 4. Główka vs techniki nożne (Volley, Half Volley, Overhead Kick, Backheel)
+        if (bodyPartEl.value === 'Head' && FOOT_ONLY_TECHNIQUES.includes(techniqueEl.value)) {
+          if (changedBy === 'technique') {
+            bodyPartEl.value = 'Right Foot';
+          } else {
+            techniqueEl.value = 'Normal';
+          }
+        }
+      }
+
+      shotTypeEl.addEventListener('change', () => enforceDomainRules('shot_type'));
+      bodyPartEl.addEventListener('change', () => enforceDomainRules('body_part'));
+      techniqueEl.addEventListener('change', () => enforceDomainRules('technique'));
+      openGoalEl.addEventListener('change', () => enforceDomainRules('open_goal'));
+      oneOnOneEl.addEventListener('change', () => enforceDomainRules('one_on_one'));
+
       pitch.addEventListener('pointerdown', event => {
         if (event.button !== 0 || activePointer !== null) return;
         pitch.setPointerCapture(event.pointerId);
@@ -802,7 +851,9 @@
       });
       function finishDrag(event) {
         if (event.pointerId !== activePointer) return;
-        if (event.type === 'pointerup') moveShot(event);
+        if (event.type === 'pointerup') {
+          moveShot(event);
+          enforceDomainRules(coords);}
         activePointer = null;
         pitch.classList.remove('dragging');
         if (pitch.hasPointerCapture(event.pointerId)) pitch.releasePointerCapture(event.pointerId);
